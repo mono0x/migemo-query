@@ -15,6 +15,8 @@
 
 mod dictionary;
 mod kana;
+#[cfg(feature = "simd")]
+mod prefilter;
 mod query;
 mod regex_syntax;
 mod romaji;

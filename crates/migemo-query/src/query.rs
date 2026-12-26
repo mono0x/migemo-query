@@ -1,6 +1,8 @@
 use std::ops::Range;
 use std::str::Chars;
 
+#[cfg(feature = "simd")]
+use crate::prefilter::Prefilter;
 use crate::regex_syntax::RegexSyntax;
 use crate::trie::Trie;
 
@@ -11,12 +13,24 @@ use crate::trie::Trie;
 #[derive(Debug, Clone)]
 pub struct Query {
     /// 入力を区切った語ごとの候補。この順に続く箇所と一致する
-    pub(crate) tokens: Vec<Trie>,
+    tokens: Vec<Trie>,
     /// 同じ位置から始まる一致のうち、最短ではなく最長のものを選ぶか
-    pub(crate) longest: bool,
+    longest: bool,
+    /// 最初の語が始まりうる位置を絞り込む。使わないほうが速ければNone
+    #[cfg(feature = "simd")]
+    prefilter: Option<Prefilter>,
 }
 
 impl Query {
+    pub(crate) fn new(tokens: Vec<Trie>, longest: bool) -> Self {
+        Self {
+            #[cfg(feature = "simd")]
+            prefilter: tokens.first().and_then(Prefilter::new),
+            tokens,
+            longest,
+        }
+    }
+
     /// 最初に一致する箇所をバイト位置で返す
     pub fn find(&self, text: &str) -> Option<Range<usize>> {
         self.find_from(text, 0)
@@ -82,16 +96,34 @@ impl Query {
     }
 
     fn find_from(&self, text: &str, from: usize) -> Option<Range<usize>> {
+        #[cfg(feature = "simd")]
+        if let Some(prefilter) = &self.prefilter {
+            return prefilter
+                .find(text, from, |start| self.match_at(text, text[start..].chars()))
+                .or_else(|rest| self.find_by_char(text, rest).ok_or(()))
+                .ok();
+        }
+        self.find_by_char(text, from)
+    }
+
+    fn find_by_char(&self, text: &str, from: usize) -> Option<Range<usize>> {
         let first = self.tokens.first()?;
         let mut chars = text[from..].chars();
         loop {
-            let start: Chars = chars.clone();
+            let start = chars.clone();
             if first.may_start_with(chars.next()?)
-                && let Some(rest) = self.match_prefix(start.clone())
+                && let Some(range) = self.match_at(text, start)
             {
-                return Some(text.len() - start.as_str().len()..text.len() - rest.as_str().len());
+                return Some(range);
             }
         }
+    }
+
+    /// textの末尾まで続くcharsの先頭から一致すれば、text内の範囲を返す
+    fn match_at(&self, text: &str, chars: Chars) -> Option<Range<usize>> {
+        let start = text.len() - chars.as_str().len();
+        let rest = self.match_prefix(chars)?;
+        Some(start..text.len() - rest.as_str().len())
     }
 }
 

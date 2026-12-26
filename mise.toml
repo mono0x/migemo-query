@@ -3,8 +3,11 @@ rust = { version = "1.100.1", targets = "wasm32-unknown-unknown" }
 "github:wasm-bindgen/wasm-bindgen" = "0.2.130"
 
 [tasks.wasm]
-description = "WASMとJavaScriptのグルーコードをpkg/に出力する"
+description = "SIMDを使うWASMと使わないWASMを、対応状況に応じて選ぶJavaScriptとともにpkg/に出力する"
 run = [
   "cargo build --locked --release --target wasm32-unknown-unknown -p migemo-query-wasm",
-  "wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/migemo_query_wasm.wasm",
+  "wasm-bindgen --target web --out-dir pkg/scalar target/wasm32-unknown-unknown/release/migemo_query_wasm.wasm",
+  "RUSTFLAGS='-C target-feature=+simd128' cargo build --locked --release --target wasm32-unknown-unknown -p migemo-query-wasm --features simd",
+  "wasm-bindgen --target web --out-dir pkg/simd target/wasm32-unknown-unknown/release/migemo_query_wasm.wasm",
+  "cp crates/migemo-query-wasm/js/* pkg/",
 ]

@@ -136,15 +136,12 @@ impl Dictionary {
 
     fn build_query(&self, input: &str, longest: bool) -> Query {
         let mut tokens = tokenize(input).peekable();
-        Query {
-            longest,
-            tokens: std::iter::from_fn(|| {
-                let token = tokens.next()?;
-                // 最短の一致を探すなら最後の語は最短の候補だけでよいが、途中の語は長い候補のほうだけ次へ続くことがある
-                Some(self.expand(token, !longest && tokens.peek().is_none()))
-            })
-            .collect(),
-        }
+        let tokens = std::iter::from_fn(|| {
+            let token = tokens.next()?;
+            // 最短の一致を探すなら最後の語は最短の候補だけでよいが、途中の語は長い候補のほうだけ次へ続くことがある
+            Some(self.expand(token, !longest && tokens.peek().is_none()))
+        });
+        Query::new(tokens.collect(), longest)
     }
 
     fn expand(&self, token: &str, shortest_only: bool) -> Trie {

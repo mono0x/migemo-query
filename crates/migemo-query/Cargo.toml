@@ -8,5 +8,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# 候補の少ない検索語で、文字列の走査にSIMDを使う
+simd = ["dep:fearless_simd"]
+
+[dependencies]
+fearless_simd = { version = "1.4", optional = true }
+
 [dev-dependencies]
 regex = "1"

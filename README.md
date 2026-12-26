@@ -47,14 +47,21 @@ let dictionary = migemo_query::Dictionary::from_bytes(&bytes)?
 cargo run --release --example search -- migemo-compact-dict kensaku < README.md
 ```
 
+### SIMD
+
+`simd` feature を有効にすると、候補の少ない検索語の `find`、`find_iter`、`is_match` で SIMD を使います。候補の多い検索語や SIMD を使えない環境では、自動で1文字ずつの照合に切り替わり、どちらでも結果は同じです。`match_prefix` には影響しません。
+
+```toml
+migemo-query = { path = "...", features = ["simd"] }
+```
+
 ## JavaScript で使う
 
-`mise run wasm` で `pkg/` に WASM とグルーコードを出力します。
+`mise run wasm` で `pkg/` に出力します。`index.js` は、環境が SIMD に対応していれば `simd/`、していなければ `scalar/` の WASM を読み込みます。
 
 ```js
-import init, { Dictionary, RegexSyntax } from "./pkg/migemo_query_wasm.js";
+import { Dictionary, RegexSyntax } from "./pkg/index.js";
 
-await init();
 const response = await fetch("migemo-compact-dict");
 const dictionary = new Dictionary(new Uint8Array(await response.arrayBuffer()));
 
@@ -68,6 +75,8 @@ query.findAll("全文検索"); // Uint32Array [2, 4]
 new RegExp(query.toRegex(), "u").test("全文検索"); // true。u か v フラグが必要
 query.toRegex(RegexSyntax.Vim); // Vim に渡す文字列
 ```
+
+どちらかに決めて使う場合や、WASM の読み込み方を変える場合は、`pkg/simd/migemo_query_wasm.js` か `pkg/scalar/migemo_query_wasm.js` を直接読み込み、`await init()` を呼んでから使います。
 
 `findAll` は、JavaScript の文字列での開始位置と終了位置を交互に並べて返します。文字列を渡すたびに変換が必要なので、短い行を何度も渡すより、まとめて渡すほうが速くなります。
 

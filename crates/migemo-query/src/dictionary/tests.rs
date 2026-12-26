@@ -226,6 +226,26 @@ fn longest_matches_start_at_the_same_positions() {
     }
 }
 
+/// SIMDでまとめて調べる範囲の境目と末尾の、どこに一致があっても見つける
+#[test]
+fn find_at_any_offset() {
+    let dictionary = Dictionary::from_bytes(&sample()).unwrap();
+    for (input, word) in [("kensaku", "検索"), ("toukyouEki", "東京都駅"), ("x", "x")] {
+        let query = dictionary.query(input);
+        for padding in ["a", "é", "検", "𠮷"] {
+            for before in 0..40 {
+                for after in [0, 1, 20] {
+                    let start = padding.repeat(before);
+                    let text = format!("{start}{word}{}{word}", padding.repeat(after));
+                    let first = start.len()..start.len() + word.len();
+                    let second = text.len() - word.len()..text.len();
+                    assert_eq!(query.find_iter(&text).collect::<Vec<_>>(), [first, second], "{text}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn normalize_candidates() {
     let bytes = build(&[

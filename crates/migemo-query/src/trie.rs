@@ -65,6 +65,33 @@ impl Trie {
         edges
     }
 
+    /// 単語の先頭のlenバイトを重複なく並べて返す。limit種類を超えるならNoneを返す
+    #[cfg(feature = "simd")]
+    pub fn byte_prefixes(&self, len: usize, limit: usize) -> Option<Vec<Vec<u8>>> {
+        let first_chars: u32 = self.first_chars.iter().map(|bits| bits.count_ones()).sum();
+        if first_chars as usize > limit {
+            return None;
+        }
+        let edges = self.sorted_edges();
+        let mut prefixes = Vec::new();
+        let mut pending = vec![(0, Vec::new())];
+        while let Some((node, prefix)) = pending.pop() {
+            if prefix.len() >= len || self.is_end(node) {
+                prefixes.push(prefix[..prefix.len().min(len)].to_vec());
+                continue;
+            }
+            let start = edges.partition_point(|(key, _)| key.parent() < node);
+            for &(key, child) in edges[start..].iter().take_while(|(key, _)| key.parent() == node) {
+                let mut longer = prefix.clone();
+                longer.extend(key.char().encode_utf8(&mut [0; 4]).as_bytes());
+                pending.push((child, longer));
+            }
+        }
+        prefixes.sort_unstable();
+        prefixes.dedup();
+        (prefixes.len() <= limit).then_some(prefixes)
+    }
+
     pub fn may_start_with(&self, c: char) -> bool {
         let (index, bit) = first_char_bit(c);
         self.first_chars[index] & bit != 0
