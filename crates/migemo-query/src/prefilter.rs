@@ -2,10 +2,8 @@ use fearless_simd::{Level, dispatch, prelude::*, u8x16};
 
 use crate::trie::Trie;
 
-/// 単語の先頭から調べるバイト数。かなや漢字1文字に当たる
-const PREFIX_LEN: usize = 3;
-/// 1回に調べる開始位置の数
 const LANES: usize = 16;
+const BATCH: usize = LANES * 2;
 /// 先頭の種類がこれより多いと、確かめる位置が増えて1文字ずつ照合するより遅くなる
 const MAX_PREFIXES: usize = 32;
 
@@ -16,13 +14,14 @@ const MAX_PREFIXES: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Prefilter {
     level: Level,
-    /// 先頭からiバイト目の下位4ビットがxになる組は`low[i][x]`
-    low: [[u8; 16]; PREFIX_LEN],
-    high: [[u8; 16]; PREFIX_LEN],
+    offsets: [usize; 2],
+    /// 位置`offsets[i]`のバイトの下位4ビットがxになる組は`low[i][x]`
+    low: [[u8; 16]; 2],
+    high: [[u8; 16]; 2],
 }
 
 impl Prefilter {
-    pub const MIN_LEN: usize = LANES + PREFIX_LEN - 1;
+    pub const MIN_LEN: usize = LANES + 1;
 
     /// 1文字ずつ照合するほうが速い場合や、SIMDを使えない環境ではNoneを返す
     pub fn new(trie: &Trie) -> Option<Self> {
@@ -33,33 +32,58 @@ impl Prefilter {
         if level.is_fallback() {
             return None;
         }
-        let prefixes = trie.byte_prefixes(PREFIX_LEN, MAX_PREFIXES)?;
-        let mut low = [[0; 16]; PREFIX_LEN];
-        let mut high = [[0; 16]; PREFIX_LEN];
+        let prefixes = trie.byte_prefixes::<6>(MAX_PREFIXES)?;
+        // かなや漢字は先頭バイトが共通しやすいので、できれば2文字分の末尾バイトを調べる
+        let (offsets, pairs) = [[2, 5], [1, 2], [0, 1]].into_iter().find_map(|offsets| {
+            if offsets[0] != 0 && prefixes.iter().any(|prefix| prefix[offsets[1]].is_none()) {
+                return None;
+            }
+            let mut pairs: Vec<_> = prefixes.iter().map(|prefix| offsets.map(|i| prefix[i])).collect();
+            pairs.sort_unstable();
+            pairs.dedup();
+            (pairs.len() <= MAX_PREFIXES).then_some((offsets, pairs))
+        })?;
+        let mut low = [[0; 16]; 2];
+        let mut high = [[0; 16]; 2];
         // 並べ替えてあるので、似た先頭が同じ組に入り、無関係な位置が残りにくい
-        let group_len = prefixes.len().div_ceil(8);
-        for (group, prefixes) in prefixes.chunks(group_len.max(1)).enumerate() {
-            let bit = 1 << group;
-            for prefix in prefixes {
-                for i in 0..PREFIX_LEN {
-                    if let Some(&byte) = prefix.get(i) {
-                        low[i][usize::from(byte & 0xF)] |= bit;
-                        high[i][usize::from(byte >> 4)] |= bit;
-                    } else {
-                        // 単語が短ければ、その先は何が続いてもよい
-                        low[i].iter_mut().chain(&mut high[i]).for_each(|groups| *groups |= bit);
-                    }
+        for (index, pair) in pairs.iter().enumerate() {
+            let bit = 1 << (index * 8 / pairs.len());
+            for i in 0..2 {
+                if let Some(byte) = pair[i] {
+                    low[i][usize::from(byte & 0xF)] |= bit;
+                    high[i][usize::from(byte >> 4)] |= bit;
+                } else {
+                    // 単語が短ければ、その先は何が続いてもよい
+                    low[i].iter_mut().chain(&mut high[i]).for_each(|groups| *groups |= bit);
                 }
             }
         }
-        Some(Self { level, low, high })
+        Some(Self {
+            level,
+            offsets,
+            low,
+            high,
+        })
     }
 
     /// from以降で単語が始まりうる位置を順にmatch_atへ渡し、最初に得られた結果を返す
     ///
-    /// 末尾の16バイト前後は調べずに残し、そこまでに見つからなければ、残りの開始位置を`Err`で返す。
+    /// 末尾に残った部分は1文字ずつ照合するため、その開始位置を`Err`で返す。
     pub fn find<T>(&self, text: &str, from: usize, match_at: impl Fn(usize) -> Option<T>) -> Result<T, usize> {
         dispatch!(self.level, simd => self.find_with(simd, text, from, match_at))
+    }
+
+    #[inline(always)]
+    fn candidates<S: Simd>(&self, simd: S, window: &[u8]) -> u8x16<S> {
+        let nibble = u8x16::splat(simd, 0xF);
+        let mut groups = u8x16::splat(simd, 0xFF);
+        for (i, &offset) in self.offsets.iter().enumerate() {
+            let bytes = u8x16::from_slice(simd, &window[offset..][..LANES]);
+            let low = u8x16::from_slice(simd, &self.low[i]);
+            let high = u8x16::from_slice(simd, &self.high[i]);
+            groups = groups & low.swizzle_dyn(bytes & nibble) & high.swizzle_dyn(bytes >> 4);
+        }
+        groups
     }
 
     #[inline(always)]
@@ -70,29 +94,37 @@ impl Prefilter {
         from: usize,
         match_at: impl Fn(usize) -> Option<T>,
     ) -> Result<T, usize> {
-        let low = self.low.map(|table| u8x16::from_slice(simd, &table));
-        let high = self.high.map(|table| u8x16::from_slice(simd, &table));
-        let nibble = u8x16::splat(simd, 0xF);
         let bytes = text.as_bytes();
         let mut position = from;
-        while let Some(window) = bytes.get(position..position + Self::MIN_LEN) {
-            let mut groups = u8x16::splat(simd, 0xFF);
-            for i in 0..PREFIX_LEN {
-                let bytes = u8x16::from_slice(simd, &window[i..i + LANES]);
-                groups = groups & low[i].swizzle_dyn(bytes & nibble) & high[i].swizzle_dyn(bytes >> 4);
-            }
-            let empty = groups.simd_eq(u8x16::splat(simd, 0));
-            if !empty.all_true() {
-                let mut starts = !empty.to_bitmask() & ((1 << LANES) - 1);
-                while starts != 0 {
-                    let start = position + starts.trailing_zeros() as usize;
-                    if text.is_char_boundary(start)
-                        && let Some(found) = match_at(start)
-                    {
-                        return Ok(found);
-                    }
-                    starts &= starts - 1;
+        let zero = u8x16::splat(simd, 0);
+        let verify = |position: usize, mut starts: u32| {
+            while starts != 0 {
+                let start = position + starts.trailing_zeros() as usize;
+                if text.is_char_boundary(start)
+                    && let Some(found) = match_at(start)
+                {
+                    return Some(found);
                 }
+                starts &= starts - 1;
+            }
+            None
+        };
+        let lookahead = self.offsets[1];
+        while let Some(window) = bytes.get(position..position + BATCH + lookahead) {
+            let first = self.candidates(simd, window);
+            let second = self.candidates(simd, &window[LANES..]);
+            if !(first | second).simd_eq(zero).all_true() {
+                let empty = first.simd_eq(zero).to_bitmask() | (second.simd_eq(zero).to_bitmask() << LANES);
+                if let Some(found) = verify(position, !empty as u32) {
+                    return Ok(found);
+                }
+            }
+            position += BATCH;
+        }
+        if let Some(window) = bytes.get(position..position + LANES + lookahead) {
+            let empty = self.candidates(simd, window).simd_eq(zero).to_bitmask();
+            if let Some(found) = verify(position, u32::from(!empty as u16)) {
+                return Ok(found);
             }
             position += LANES;
         }

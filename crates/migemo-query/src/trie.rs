@@ -17,7 +17,8 @@ pub struct Trie {
 
 impl Trie {
     pub fn new(shortest_only: bool) -> Self {
-        const INITIAL_EDGES: usize = 28; let mut ends = Vec::with_capacity(INITIAL_EDGES + 1);
+        const INITIAL_EDGES: usize = 28;
+        let mut ends = Vec::with_capacity(INITIAL_EDGES + 1);
         ends.push(false);
         Self {
             children: HashMap::with_capacity_and_hasher(INITIAL_EDGES, Default::default()),
@@ -72,31 +73,36 @@ impl Trie {
         edges
     }
 
-    /// 単語の先頭のlenバイトを重複なく並べて返す。limit種類を超えるならNoneを返す
+    /// 単語の先頭を最大Nバイトずつ集める。短い単語の残りはNoneで埋める
     #[cfg(feature = "simd")]
-    pub fn byte_prefixes(&self, len: usize, limit: usize) -> Option<Vec<Vec<u8>>> {
+    pub fn byte_prefixes<const N: usize>(&self, limit: usize) -> Option<Vec<[Option<u8>; N]>> {
         let first_chars: u32 = self.first_chars.iter().map(|bits| bits.count_ones()).sum();
         if first_chars as usize > limit {
             return None;
         }
         let edges = self.sorted_edges();
         let mut prefixes = Vec::new();
-        let mut pending = vec![(0, Vec::new())];
-        while let Some((node, prefix)) = pending.pop() {
-            if prefix.len() >= len || self.is_end(node) {
-                prefixes.push(prefix[..prefix.len().min(len)].to_vec());
+        let mut pending = vec![(0, [None; N], 0)];
+        while let Some((node, prefix, len)) = pending.pop() {
+            if len == N || self.is_end(node) {
+                prefixes.push(prefix);
                 continue;
             }
             let start = edges.partition_point(|(key, _)| key.parent() < node);
             for &(key, child) in edges[start..].iter().take_while(|(key, _)| key.parent() == node) {
-                let mut longer = prefix.clone();
-                longer.extend(key.char().encode_utf8(&mut [0; 4]).as_bytes());
-                pending.push((child, longer));
+                let mut longer = prefix;
+                let mut end = len;
+                for &byte in key.char().encode_utf8(&mut [0; 4]).as_bytes() {
+                    longer[end] = Some(byte);
+                    end += 1;
+                    if end == N {
+                        break;
+                    }
+                }
+                pending.push((child, longer, end));
             }
         }
-        prefixes.sort_unstable();
-        prefixes.dedup();
-        (prefixes.len() <= limit).then_some(prefixes)
+        Some(prefixes)
     }
 
     pub fn may_start_with(&self, c: char) -> bool {

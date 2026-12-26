@@ -150,3 +150,49 @@ impl Iterator for FindIter<'_, '_> {
         Some(found)
     }
 }
+
+#[cfg(all(test, feature = "simd"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_matches_scalar_at_window_boundaries() {
+        for word in ["a", "ab", "abc", "abcde", "abcdef", "もも", "𠮷野"] {
+            let mut trie = Trie::new(true);
+            trie.insert(word.chars());
+            let query = Query::new(vec![trie], false);
+            for len in 16..=70 {
+                for start in 0..=len - word.len() {
+                    let text = format!("{}{word}{}", "x".repeat(start), "x".repeat(len - start - word.len()));
+                    assert_eq!(query.find(&text), query.find_by_char(&text, 0), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scan_mixed_text_with_overlapping_candidates() {
+        let mut trie = Trie::new(false);
+        for word in ["もも", "もも色", "𠮷野", "abcdefg"] {
+            trie.insert(word.chars());
+        }
+        let query = Query::new(vec![trie], true);
+        let text = "らりるれろもも色もも𠮷野abcdefg".repeat(5) + &"もらもり".repeat(10);
+        for (from, _) in text.char_indices() {
+            assert_eq!(query.find_from(&text, from), query.find_by_char(&text, from));
+        }
+        #[cfg(target_arch = "aarch64")]
+        assert!(query.prefilter.get().unwrap().is_some());
+    }
+
+    #[test]
+    fn scan_many_words_with_a_common_first_character() {
+        let mut trie = Trie::new(true);
+        for c in 'ぁ'..='ん' {
+            trie.insert(['朝', c].into_iter());
+        }
+        let query = Query::new(vec![trie], false);
+        let text = format!("{}朝ん{}", "朝日".repeat(10), "𠮷".repeat(10));
+        assert_eq!(query.find(&text), Some(60..66));
+    }
+}
