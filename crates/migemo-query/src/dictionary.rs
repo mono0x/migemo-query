@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
@@ -21,7 +22,10 @@ pub struct Dictionary {
     /// 単語iは`words[word_starts[i]..word_starts[i + 1]]`
     word_starts: Vec<u32>,
     words: Vec<char>,
+    normalize: Normalizer,
 }
+
+type Normalizer = fn(&str) -> Cow<'_, str>;
 
 /// 辞書の形式が正しくない
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,17 +78,70 @@ impl Dictionary {
             first_word,
             word_starts,
             words,
+            normalize: |text| text.into(),
         })
     }
 
-    /// 検索語を展開する。空の検索語はどの文字列にも一致しない
+    /// 照合する文字列と同じ方法で、候補の単語を正規化する
+    ///
+    /// 辞書の単語はこの時点で正規化し、検索語とそのかな表記は展開時に正規化する。
+    /// 検索語は正規化する前に区切るので、小文字にそろえても`toukyouEki`は2語として扱われる。
+    pub fn with_normalizer(self, normalize: fn(&str) -> Cow<'_, str>) -> Self {
+        let mut dictionary = self.map_words(|word| Some(normalize(word)));
+        dictionary.normalize = normalize;
+        dictionary
+    }
+
+    /// 条件を満たす単語だけを辞書に残す。検索語とそのかな表記は、条件によらず候補になる
+    ///
+    /// [`with_normalizer`](Self::with_normalizer)のあとに呼ぶと、正規化した単語で判定する。
+    pub fn filter_words(self, keep: impl Fn(&str) -> bool) -> Self {
+        self.map_words(|word| keep(word).then_some(word.into()))
+    }
+
+    fn map_words(mut self, map: impl Fn(&str) -> Option<Cow<'_, str>>) -> Self {
+        let mut word_starts = vec![0];
+        let mut words = Vec::with_capacity(self.words.len());
+        let mut first_word = vec![0];
+        for node in self.first_word.windows(2) {
+            for word in node[0]..node[1] {
+                let word: String = self.words[self.word_range(word as usize)].iter().collect();
+                if let Some(mapped) = map(&word) {
+                    words.extend(mapped.chars());
+                    word_starts.push(u32::try_from(words.len()).expect("dictionary is too large"));
+                }
+            }
+            first_word.push(word_starts.len() as u32 - 1);
+        }
+        self.word_starts = word_starts;
+        self.words = words;
+        self.first_word = first_word;
+        self
+    }
+
+    /// 検索語を展開する。同じ位置から始まる候補のうち、最短のものに一致する
+    ///
+    /// 空白や大文字で区切った語は、この順に続く箇所と一致する。空の検索語はどの文字列にも一致しない。
     pub fn query(&self, input: &str) -> Query {
+        self.build_query(input, false)
+    }
+
+    /// [`query`](Self::query)と同じ位置から始まる、最長の候補に一致する
+    ///
+    /// 「資」と「資料」の両方が候補なら、「資料」全体に一致する。
+    /// 省ける候補が減って展開に時間がかかるので、一致した箇所を強調する場合などに使う。
+    pub fn query_longest(&self, input: &str) -> Query {
+        self.build_query(input, true)
+    }
+
+    fn build_query(&self, input: &str, longest: bool) -> Query {
         let mut tokens = tokenize(input).peekable();
         Query {
+            longest,
             tokens: std::iter::from_fn(|| {
                 let token = tokens.next()?;
-                // 最後の語は最短の一致だけでよいが、途中の語は長い候補のほうだけ次へ続くことがある
-                Some(self.expand(token, tokens.peek().is_none()))
+                // 最短の一致を探すなら最後の語は最短の候補だけでよいが、途中の語は長い候補のほうだけ次へ続くことがある
+                Some(self.expand(token, !longest && tokens.peek().is_none()))
             })
             .collect(),
         }
@@ -92,7 +149,7 @@ impl Dictionary {
 
     fn expand(&self, token: &str, shortest_only: bool) -> Trie {
         let mut trie = Trie::new(shortest_only);
-        let mut insert_text = |text: &str| trie.insert(&text.chars().collect::<Vec<_>>());
+        let mut insert_text = |text: &str| trie.insert(&(self.normalize)(text).chars().collect::<Vec<_>>());
         insert_text(token);
         insert_text(&kana::to_fullwidth_ascii(token));
         insert_text(&kana::to_halfwidth(token));

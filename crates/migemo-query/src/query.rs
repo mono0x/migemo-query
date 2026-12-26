@@ -6,15 +6,18 @@ use crate::trie::Trie;
 
 /// 展開済みの検索語
 ///
-/// 大文字と小文字、全角と半角などの違いは吸収しない。区別しない場合は、照合する文字列を先に正規化する。
+/// 大文字と小文字、全角と半角などの違いは吸収しない。区別しない場合は、照合する文字列を先に正規化し、
+/// 同じ正規化を[`Dictionary::with_normalizer`](crate::Dictionary::with_normalizer)にも渡す。
 #[derive(Debug, Clone)]
 pub struct Query {
     /// 入力を区切った語ごとの候補。この順に続く箇所と一致する
     pub(crate) tokens: Vec<Trie>,
+    /// 同じ位置から始まる一致のうち、最短ではなく最長のものを選ぶか
+    pub(crate) longest: bool,
 }
 
 impl Query {
-    /// 最初に一致する箇所のうち、最短のものをバイト位置で返す
+    /// 最初に一致する箇所をバイト位置で返す
     pub fn find(&self, text: &str) -> Option<Range<usize>> {
         self.find_from(text, 0)
     }
@@ -32,13 +35,13 @@ impl Query {
         self.find(text).is_some()
     }
 
-    /// charsの先頭から一致すれば、最短の一致の直後まで進めたイテレータを返す
+    /// charsの先頭から一致すれば、一致の直後まで進めたイテレータを返す
     ///
     /// ropeやバイト列に正規化した索引など、`&str`として連続していないデータの照合に使う。
     pub fn match_prefix<I: Iterator<Item = char> + Clone>(&self, chars: I) -> Option<I> {
         let (last, leading) = self.tokens.split_last()?;
         if leading.is_empty() {
-            return last.matches(chars).next().map(|(_, rest)| rest);
+            return self.select(last.matches(chars)).map(|(_, rest)| rest);
         }
         // 前の語の一致が長いほうだけ次の語へ続くことがあるので、終わりうる位置をすべて残す
         let mut positions = vec![(0, chars)];
@@ -51,23 +54,29 @@ impl Query {
             next.dedup_by_key(|&mut (position, _)| position);
             positions = next;
         }
-        positions
+        let mut ends: Vec<(usize, I)> = positions
             .into_iter()
-            .filter_map(|(start, chars)| last.matches(chars).next().map(|(len, rest)| (start + len, rest)))
-            .min_by_key(|&(position, _)| position)
-            .map(|(_, rest)| rest)
+            .filter_map(|(start, chars)| self.select(last.matches(chars)).map(|(len, rest)| (start + len, rest)))
+            .collect();
+        ends.sort_by_key(|&(position, _)| position);
+        self.select(ends.into_iter()).map(|(_, rest)| rest)
+    }
+
+    /// 短い順に並んだ一致から、返すものを選ぶ
+    fn select<T>(&self, mut matches: impl Iterator<Item = T>) -> Option<T> {
+        if self.longest { matches.last() } else { matches.next() }
     }
 
     /// 同じ箇所に一致する正規表現を返す
     ///
-    /// 検索語が複数の語からなる場合、一致の終わりは[`find`](Self::find)より後ろになることがある。
+    /// 検索語が複数の語からなる場合、一致の終わりは[`find`](Self::find)と異なることがある。
     pub fn to_regex(&self, syntax: RegexSyntax) -> String {
         if self.tokens.is_empty() {
             return syntax.never_matches().to_string();
         }
         let mut pattern = String::new();
         for token in &self.tokens {
-            syntax.write(token, &mut pattern);
+            syntax.write(token, self.longest, &mut pattern);
         }
         pattern
     }

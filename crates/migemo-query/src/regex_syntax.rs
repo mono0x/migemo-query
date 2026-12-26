@@ -21,10 +21,11 @@ impl RegexSyntax {
     }
 
     /// trieに登録した単語に一致する正規表現を書き出す
-    pub(crate) fn write(self, trie: &Trie, pattern: &mut String) {
+    pub(crate) fn write(self, trie: &Trie, longest: bool, pattern: &mut String) {
         Writer {
             syntax: self,
             trie,
+            longest,
             edges: trie.sorted_edges(),
         }
         .write_children(0, pattern);
@@ -70,6 +71,7 @@ impl RegexSyntax {
 struct Writer<'a> {
     syntax: RegexSyntax,
     trie: &'a Trie,
+    longest: bool,
     edges: Vec<(EdgeKey, u32)>,
 }
 
@@ -101,8 +103,9 @@ impl Writer<'_> {
         if !is_class {
             pattern.push_str(self.syntax.group_start());
         }
-        if self.trie.is_end(node) {
-            // ここで終わる単語もあるので、続きがない場合を先に試す
+        // ここで終わる単語もあれば、続きがない場合も空の選択肢として加える。先に書いたほうが優先される
+        let is_end = self.trie.is_end(node);
+        if is_end && !self.longest {
             pattern.push_str(self.syntax.or());
         }
         if leaves.len() > 1 {
@@ -118,6 +121,9 @@ impl Writer<'_> {
             }
             self.syntax.push_literal(pattern, key.char());
             self.write_children(child, pattern);
+        }
+        if is_end && self.longest {
+            pattern.push_str(self.syntax.or());
         }
         if !is_class {
             pattern.push_str(self.syntax.group_end());

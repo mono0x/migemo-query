@@ -201,6 +201,59 @@ fn regex_shares_common_prefixes() {
 }
 
 #[test]
+fn longest_matches_start_at_the_same_positions() {
+    let dictionary = Dictionary::from_bytes(&sample()).unwrap();
+    let text = "詩人と詩、検索窓、検索、東京都駅、東京都";
+    for (input, expected) in [
+        ("sh", &["詩人", "詩"] as &[&str]),
+        ("kensaku", &["検索窓", "検索"]),
+        ("toukyou", &["東京都", "東京都"]),
+        ("toukyouEki", &["東京都駅"]),
+    ] {
+        let query = dictionary.query_longest(input);
+        let ranges: Vec<_> = query.find_iter(text).collect();
+        assert_eq!(
+            ranges.iter().map(|range| &text[range.clone()]).collect::<Vec<_>>(),
+            expected
+        );
+        let starts = |ranges: &[Range<usize>]| ranges.iter().map(|range| range.start).collect::<Vec<_>>();
+        assert_eq!(
+            starts(&ranges),
+            starts(&dictionary.query(input).find_iter(text).collect::<Vec<_>>())
+        );
+        let regex = regex::Regex::new(&query.to_regex(RegexSyntax::Perl)).unwrap();
+        assert_eq!(regex.find_iter(text).map(|m| m.range()).collect::<Vec<_>>(), ranges);
+    }
+}
+
+#[test]
+fn normalize_candidates() {
+    let bytes = build(&[
+        ("いーめーる", &["Eメール"]),
+        ("えき", &["駅"]),
+        ("えん", &["円", "N", "Ｎ"]),
+        ("とうきょう", &["東京"]),
+    ]);
+    let dictionary = Dictionary::from_bytes(&bytes)
+        .unwrap()
+        .with_normalizer(|text| text.to_lowercase().into());
+    let find = |input, text| dictionary.query(input).find(text).map(|range| &text[range]);
+    assert_eq!(find("i-me-ru", "eメール"), Some("eメール"));
+    assert_eq!(find("PDF", "a.pdf"), Some("pdf"));
+    assert_eq!(find("toukyouEki", "東京駅"), Some("東京駅"));
+    assert_eq!(find("toukyouEki", "東京eki"), Some("東京eki"));
+    assert_eq!(find("en", "n.txt"), Some("n"));
+
+    let dictionary = dictionary.filter_words(|word| !word.is_ascii());
+    let find = |input, text| dictionary.query(input).find(text).map(|range| &text[range]);
+    assert_eq!(find("en", "n.txt"), None);
+    assert_eq!(find("en", "ｎ"), Some("ｎ"));
+    assert_eq!(find("en", "円"), Some("円"));
+    assert_eq!(find("en", "en"), Some("en"));
+    assert_eq!(find("toukyou", "東京"), Some("東京"));
+}
+
+#[test]
 fn regex_syntax_for_editors() {
     let dictionary = Dictionary::from_bytes(&sample()).unwrap();
     let regex = |input, syntax| dictionary.query(input).to_regex(syntax);

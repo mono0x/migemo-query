@@ -30,7 +30,16 @@ assert!(regex.is_match("全文検索"));
 - `find` と `find_iter` は、一致した範囲をバイト位置で返します。
 - `match_prefix` は `char` のイテレータの先頭から照合します。rope など、`&str` として連続していないデータに使えます。
 - `to_regex` は、同じ箇所に一致する正規表現を返します。記法は `RegexSyntax` の `Perl`、`Vim`、`Emacs` から選びます。Rust の `regex` crate と JavaScript では `Perl` を使います。
-- 大文字と小文字、全角と半角などは区別します。区別しない場合は、照合する文字列を先に正規化してください。
+- `query` は、同じ位置から始まる候補のうち最短のものに一致します。一致した箇所を強調する場合などは、`query_longest` で最長のものに一致させられます。JavaScript では `queryLongest` です。ただし正規表現は長くなり、`s` のような短い入力では Vim が `Pattern too long` のエラーを出すことがあります。Neovim では使えます。
+- `toukyouEki` や `toukyou eki` のように大文字や空白で区切った語は、「東京駅」のように続けて現れる箇所と一致します。離れた位置にある語も探す場合は、語ごとに `query` を呼びます。
+- 大文字と小文字、全角と半角などは区別します。区別しない場合は、照合する文字列を先に正規化し、同じ正規化を辞書にも指定します。
+
+```rust
+let dictionary = migemo_query::Dictionary::from_bytes(&bytes)?
+    .with_normalizer(|text| text.to_lowercase().into())
+    // 「えん」から「n」のように、英字だけの単語に一致するのを防ぐ
+    .filter_words(|word| !word.is_ascii());
+```
 
 コマンドラインで試すには、次のように実行します。
 

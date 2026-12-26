@@ -15,6 +15,12 @@ impl Dictionary {
     pub fn query(&self, input: &str) -> Query {
         Query(self.0.query(input))
     }
+
+    /// 同じ位置から始まる、最長の候補に一致する検索語に展開する
+    #[wasm_bindgen(js_name = queryLongest)]
+    pub fn query_longest(&self, input: &str) -> Query {
+        Query(self.0.query_longest(input))
+    }
 }
 
 #[wasm_bindgen]
