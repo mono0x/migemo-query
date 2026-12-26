@@ -1,5 +1,7 @@
 use std::ops::Range;
 use std::str::Chars;
+#[cfg(feature = "simd")]
+use std::sync::OnceLock;
 
 #[cfg(feature = "simd")]
 use crate::prefilter::Prefilter;
@@ -18,14 +20,14 @@ pub struct Query {
     longest: bool,
     /// 最初の語が始まりうる位置を絞り込む。使わないほうが速ければNone
     #[cfg(feature = "simd")]
-    prefilter: Option<Prefilter>,
+    prefilter: OnceLock<Option<Prefilter>>,
 }
 
 impl Query {
     pub(crate) fn new(tokens: Vec<Trie>, longest: bool) -> Self {
         Self {
             #[cfg(feature = "simd")]
-            prefilter: tokens.first().and_then(Prefilter::new),
+            prefilter: OnceLock::new(),
             tokens,
             longest,
         }
@@ -97,7 +99,11 @@ impl Query {
 
     fn find_from(&self, text: &str, from: usize) -> Option<Range<usize>> {
         #[cfg(feature = "simd")]
-        if let Some(prefilter) = &self.prefilter {
+        if text.len() - from >= Prefilter::MIN_LEN
+            && let Some(prefilter) = self
+                .prefilter
+                .get_or_init(|| self.tokens.first().and_then(Prefilter::new))
+        {
             return prefilter
                 .find(text, from, |start| self.match_at(text, text[start..].chars()))
                 .or_else(|rest| self.find_by_char(text, rest).ok_or(()))

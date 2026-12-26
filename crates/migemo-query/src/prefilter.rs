@@ -22,6 +22,8 @@ pub struct Prefilter {
 }
 
 impl Prefilter {
+    pub const MIN_LEN: usize = LANES + PREFIX_LEN - 1;
+
     /// 1文字ずつ照合するほうが速い場合や、SIMDを使えない環境ではNoneを返す
     pub fn new(trie: &Trie) -> Option<Self> {
         let level = Level::new();
@@ -73,7 +75,7 @@ impl Prefilter {
         let nibble = u8x16::splat(simd, 0xF);
         let bytes = text.as_bytes();
         let mut position = from;
-        while let Some(window) = bytes.get(position..position + LANES + PREFIX_LEN - 1) {
+        while let Some(window) = bytes.get(position..position + Self::MIN_LEN) {
             let mut groups = u8x16::splat(simd, 0xFF);
             for i in 0..PREFIX_LEN {
                 let bytes = u8x16::from_slice(simd, &window[i..i + LANES]);
