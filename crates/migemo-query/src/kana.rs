@@ -1,5 +1,7 @@
 //! ひらがな、カタカナ、全角、半角の表記の変換
 
+use std::sync::LazyLock;
+
 pub fn to_katakana(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -21,13 +23,14 @@ pub fn to_fullwidth_ascii(text: &str) -> String {
 pub fn to_halfwidth(text: &str) -> String {
     // U+FF61からU+FF9Fまでの半角文字に、この順で対応する
     const FULLWIDTH: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜";
-    let halfwidth = |c: char| {
-        FULLWIDTH
-            .chars()
-            .zip('｡'..='ﾟ')
-            .find(|&(full, _)| full == c)
-            .map(|(_, half)| half)
-    };
+    static HALFWIDTH: LazyLock<[Option<char>; 256]> = LazyLock::new(|| {
+        let mut table = [None; 256];
+        for (full, half) in FULLWIDTH.chars().zip('｡'..='ﾟ') {
+            table[full as usize - 0x3000] = Some(half);
+        }
+        table
+    });
+    let halfwidth = |c: char| HALFWIDTH.get((c as usize).wrapping_sub(0x3000)).copied().flatten();
     let mut result = String::new();
     for c in text.chars() {
         if let '！'..='～' = c {

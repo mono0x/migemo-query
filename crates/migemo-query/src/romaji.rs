@@ -48,11 +48,11 @@ fn is_consonant(byte: u8) -> bool {
 
 /// 入力の途中なら、続きを補った読みをすべて返す。途中でなければ空を返す
 fn completions(romaji: &str, allows_sokuon: bool) -> Vec<String> {
-    if !syllables().any(|(key, _)| key.len() > romaji.len() && key.starts_with(romaji)) {
+    if !syllables(romaji).any(|(key, _)| key.len() > romaji.len() && key.starts_with(romaji)) {
         return Vec::new();
     }
     let continued = || {
-        syllables()
+        syllables(romaji)
             .filter(|(key, _)| key.starts_with(romaji))
             .map(|(_, kana)| kana)
     };
@@ -74,15 +74,17 @@ fn completions(romaji: &str, allows_sokuon: bool) -> Vec<String> {
 
 /// 先頭の音のかなと、使った文字数を返す
 fn leading_syllable(romaji: &str) -> Option<(&'static str, usize)> {
-    let longest = syllables()
+    let longest = syllables(romaji)
         .filter(|(key, _)| romaji.starts_with(key))
         .max_by_key(|(key, _)| key.len())
         .map(|(key, kana)| (kana, key.len()));
     longest.or_else(|| romaji.starts_with('n').then_some(("ん", 1)))
 }
 
-fn syllables() -> impl Iterator<Item = (&'static str, &'static str)> {
-    static SYLLABLES: LazyLock<Vec<(String, &str)>> = LazyLock::new(|| {
+fn syllables(romaji: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    debug_assert!(!romaji.is_empty());
+    type Row = Vec<(String, &'static str)>;
+    static SYLLABLES: LazyLock<[Row; 256]> = LazyLock::new(|| {
         let rows = ROWS.iter().flat_map(|(consonant, row)| {
             "aiueo"
                 .chars()
@@ -90,10 +92,15 @@ fn syllables() -> impl Iterator<Item = (&'static str, &'static str)> {
                 .filter(|(_, kana)| !kana.is_empty())
                 .map(move |(vowel, &kana)| (format!("{consonant}{vowel}"), kana))
         });
-        rows.chain(OTHERS.iter().map(|&(key, kana)| (key.to_string(), kana)))
-            .collect()
+        let mut table = std::array::from_fn(|_| Vec::new());
+        for (key, kana) in rows.chain(OTHERS.iter().map(|&(key, kana)| (key.to_string(), kana))) {
+            table[key.as_bytes()[0] as usize].push((key, kana));
+        }
+        table
     });
-    SYLLABLES.iter().map(|(key, kana)| (key.as_str(), *kana))
+    SYLLABLES[romaji.as_bytes()[0] as usize]
+        .iter()
+        .map(|(key, kana)| (key.as_str(), *kana))
 }
 
 /// 子音と、それにa、i、u、e、oを続けたときのかな。空文字列は対応する音がないことを表す
