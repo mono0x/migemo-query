@@ -25,6 +25,9 @@ impl Prefilter {
     /// 1文字ずつ照合するほうが速い場合や、SIMDを使えない環境ではNoneを返す
     pub fn new(trie: &Trie) -> Option<Self> {
         let level = Level::new();
+        // SSE2には表引きの命令がなく、1要素ずつの処理になる
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        level.as_sse4_2()?;
         if level.is_fallback() {
             return None;
         }

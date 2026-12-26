@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+default = ["simd"]
 # 候補の少ない検索語で、文字列の走査にSIMDを使う
 simd = ["dep:fearless_simd"]
 

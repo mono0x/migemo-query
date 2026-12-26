@@ -49,10 +49,12 @@ cargo run --release --example search -- migemo-compact-dict kensaku < README.md
 
 ### SIMD
 
-`simd` feature を有効にすると、候補の少ない検索語の `find`、`find_iter`、`is_match` で SIMD を使います。候補の多い検索語や SIMD を使えない環境では、自動で1文字ずつの照合に切り替わり、どちらでも結果は同じです。`match_prefix` には影響しません。
+候補の少ない検索語の `find`、`find_iter`、`is_match` では SIMD を使います。候補の多い検索語や SIMD を使えない環境では、自動で1文字ずつの照合に切り替わり、どちらでも結果は同じです。`match_prefix` では使いません。
+
+SIMD が不要なら、既定で有効な `simd` feature を外すと依存する crate がなくなります。
 
 ```toml
-migemo-query = { path = "...", features = ["simd"] }
+migemo-query = { path = "...", default-features = false }
 ```
 
 ## JavaScript で使う
