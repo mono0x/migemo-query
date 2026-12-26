@@ -22,11 +22,20 @@ impl RegexSyntax {
 
     /// trieに登録した単語に一致する正規表現を書き出す
     pub(crate) fn write(self, trie: &Trie, longest: bool, pattern: &mut String) {
+        let edges = trie.sorted_edges();
+        let mut offsets = vec![0; trie.node_count() + 1];
+        for (key, _) in &edges {
+            offsets[key.parent() as usize + 1] += 1;
+        }
+        for node in 0..trie.node_count() {
+            offsets[node + 1] += offsets[node];
+        }
         Writer {
             syntax: self,
             trie,
             longest,
-            edges: trie.sorted_edges(),
+            edges,
+            offsets,
         }
         .write_children(0, pattern);
     }
@@ -73,13 +82,13 @@ struct Writer<'a> {
     trie: &'a Trie,
     longest: bool,
     edges: Vec<(EdgeKey, u32)>,
+    offsets: Vec<usize>,
 }
 
 impl Writer<'_> {
     fn children(&self, node: u32) -> &[(EdgeKey, u32)] {
-        let start = self.edges.partition_point(|&(key, _)| key.parent() < node);
-        let len = self.edges[start..].partition_point(|&(key, _)| key.parent() == node);
-        &self.edges[start..start + len]
+        let index = node as usize;
+        &self.edges[self.offsets[index]..self.offsets[index + 1]]
     }
 
     /// nodeに続く部分を書き出す
@@ -95,11 +104,13 @@ impl Writer<'_> {
         if children.is_empty() {
             return;
         }
-        let (leaves, branches): (Vec<_>, Vec<_>) = children.iter().partition(|&&(key, child)| {
+        let is_leaf = |&&(key, child): &&(EdgeKey, u32)| {
             // 文字クラスの中で特別な意味を持つ記号は、処理系ごとに違うので含めない
             self.children(child).is_empty() && !key.char().is_ascii_punctuation()
-        });
-        let is_class = leaves.len() > 1 && branches.is_empty() && !self.trie.is_end(node);
+        };
+        let leaves = children.iter().filter(is_leaf);
+        let leaf_count = leaves.clone().count();
+        let is_class = leaf_count > 1 && leaf_count == children.len() && !self.trie.is_end(node);
         if !is_class {
             pattern.push_str(self.syntax.group_start());
         }
@@ -108,15 +119,15 @@ impl Writer<'_> {
         if is_end && !self.longest {
             pattern.push_str(self.syntax.or());
         }
-        if leaves.len() > 1 {
+        if leaf_count > 1 {
             pattern.push('[');
         }
-        pattern.extend(leaves.iter().map(|&&(key, _)| key.char()));
-        if leaves.len() > 1 {
+        pattern.extend(leaves.map(|&(key, _)| key.char()));
+        if leaf_count > 1 {
             pattern.push(']');
         }
-        for (i, &&(key, child)) in branches.iter().enumerate() {
-            if i > 0 || !leaves.is_empty() {
+        for (i, &(key, child)) in children.iter().filter(|edge| !is_leaf(edge)).enumerate() {
+            if i > 0 || leaf_count > 0 {
                 pattern.push_str(self.syntax.or());
             }
             self.syntax.push_literal(pattern, key.char());

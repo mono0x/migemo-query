@@ -317,3 +317,17 @@ fn reject_broken_dictionaries() {
         }
     }
 }
+
+#[test]
+fn regex_with_pruned_branches_and_punctuation() {
+    let bytes = build(&[("あ", &["xyz", "x", "b", ".", "cd"])]);
+    let dictionary = Dictionary::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        dictionary.query("a").to_regex(RegexSyntax::Perl),
+        r"(?:[abxあアａｱ]|\.|cd)"
+    );
+    assert_eq!(
+        dictionary.query_longest("a").to_regex(RegexSyntax::Perl),
+        r"(?:[abあアａｱ]|\.|cd|x(?:yz|))"
+    );
+}

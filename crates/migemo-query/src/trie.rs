@@ -48,6 +48,10 @@ impl Trie {
         self.ends[node as usize] = true;
     }
 
+    pub fn node_count(&self) -> usize {
+        self.ends.len()
+    }
+
     /// nodeで終わる単語があるか
     pub fn is_end(&self, node: u32) -> bool {
         self.ends[node as usize]
