@@ -104,10 +104,10 @@ impl Query {
                 .prefilter
                 .get_or_init(|| self.tokens.first().and_then(Prefilter::new))
         {
-            return prefilter
-                .find(text, from, |start| self.match_at(text, text[start..].chars()))
-                .or_else(|rest| self.find_by_char(text, rest).ok_or(()))
-                .ok();
+            return match prefilter.find(text, from, |start| self.match_at(text, text[start..].chars())) {
+                Ok(found) => Some(found),
+                Err(rest) => self.find_by_char(text, rest),
+            };
         }
         self.find_by_char(text, from)
     }

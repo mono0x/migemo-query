@@ -84,22 +84,19 @@ impl Trie {
         let mut prefixes = Vec::new();
         let mut pending = vec![(0, [None; N], 0)];
         while let Some((node, prefix, len)) = pending.pop() {
-            if len == N || self.is_end(node) {
+            if len >= N || self.is_end(node) {
                 prefixes.push(prefix);
                 continue;
             }
             let start = edges.partition_point(|(key, _)| key.parent() < node);
             for &(key, child) in edges[start..].iter().take_while(|(key, _)| key.parent() == node) {
                 let mut longer = prefix;
-                let mut end = len;
-                for &byte in key.char().encode_utf8(&mut [0; 4]).as_bytes() {
-                    longer[end] = Some(byte);
-                    end += 1;
-                    if end == N {
-                        break;
-                    }
+                let mut buffer = [0; 4];
+                let bytes = key.char().encode_utf8(&mut buffer).as_bytes();
+                for (slot, &byte) in longer[len..].iter_mut().zip(bytes) {
+                    *slot = Some(byte);
                 }
-                pending.push((child, longer, end));
+                pending.push((child, longer, len + bytes.len()));
             }
         }
         Some(prefixes)

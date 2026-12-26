@@ -21,7 +21,7 @@ pub struct Prefilter {
 }
 
 impl Prefilter {
-    pub const MIN_LEN: usize = LANES + 1;
+    pub const MIN_LEN: usize = BATCH + 1;
 
     /// 1文字ずつ照合するほうが速い場合や、SIMDを使えない環境ではNoneを返す
     pub fn new(trie: &Trie) -> Option<Self> {
@@ -97,36 +97,24 @@ impl Prefilter {
         let bytes = text.as_bytes();
         let mut position = from;
         let zero = u8x16::splat(simd, 0);
-        let verify = |position: usize, mut starts: u32| {
-            while starts != 0 {
-                let start = position + starts.trailing_zeros() as usize;
-                if text.is_char_boundary(start)
-                    && let Some(found) = match_at(start)
-                {
-                    return Some(found);
-                }
-                starts &= starts - 1;
-            }
-            None
-        };
         let lookahead = self.offsets[1];
         while let Some(window) = bytes.get(position..position + BATCH + lookahead) {
             let first = self.candidates(simd, window);
             let second = self.candidates(simd, &window[LANES..]);
             if !(first | second).simd_eq(zero).all_true() {
                 let empty = first.simd_eq(zero).to_bitmask() | (second.simd_eq(zero).to_bitmask() << LANES);
-                if let Some(found) = verify(position, !empty as u32) {
-                    return Ok(found);
+                let mut starts = !empty as u32;
+                while starts != 0 {
+                    let start = position + starts.trailing_zeros() as usize;
+                    if text.is_char_boundary(start)
+                        && let Some(found) = match_at(start)
+                    {
+                        return Ok(found);
+                    }
+                    starts &= starts - 1;
                 }
             }
             position += BATCH;
-        }
-        if let Some(window) = bytes.get(position..position + LANES + lookahead) {
-            let empty = self.candidates(simd, window).simd_eq(zero).to_bitmask();
-            if let Some(found) = verify(position, u32::from(!empty as u16)) {
-                return Ok(found);
-            }
-            position += LANES;
         }
         Err(text.ceil_char_boundary(position))
     }
