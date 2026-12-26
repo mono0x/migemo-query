@@ -1,0 +1,71 @@
+# migemo-query
+
+ローマ字のまま日本語を検索する Migemo の Rust ライブラリです。JavaScript からは WASM で使えます。
+
+ローマ字の検索語を展開し、次のどちらの方法でも日本語を探せます。
+
+- 直接照合: 展開した候補を、文字列や独自のデータ構造とそのまま照合します。正規表現のコンパイルが要らないので、候補の多い短い入力でもすぐに検索を始められます。
+- 正規表現: エディタや既存の検索機能に渡せる正規表現を作ります。Rust、JavaScript、Vim、Emacs の記法に対応しています。候補の少ない検索語で長い文章を探す場合は、正規表現エンジンのほうが速いこともあります。
+
+自作のコードでは `unsafe` を禁止しています。
+
+## 辞書
+
+[yet-another-migemo-dict](https://github.com/oguna/yet-another-migemo-dict/releases/tag/v0.6) v0.6 の `migemo-compact-dict` で確認しています。[migemo-compact-dict](https://github.com/oguna/migemo-compact-dict) v0.2 は「ー」の格納形式が古く、「ー」を含む読みを検索できません。
+
+## Rust で使う
+
+```rust
+let bytes = std::fs::read("migemo-compact-dict")?;
+let dictionary = migemo_query::Dictionary::from_bytes(&bytes)?;
+
+let query = dictionary.query("kensaku");
+assert_eq!(query.find("全文検索"), Some(6..12));
+
+let pattern = query.to_regex(migemo_query::RegexSyntax::Perl);
+let regex = regex::Regex::new(&pattern)?;
+assert!(regex.is_match("全文検索"));
+```
+
+- `find` と `find_iter` は、一致した範囲をバイト位置で返します。
+- `match_prefix` は `char` のイテレータの先頭から照合します。rope など、`&str` として連続していないデータに使えます。
+- `to_regex` は、同じ箇所に一致する正規表現を返します。記法は `RegexSyntax` の `Perl`、`Vim`、`Emacs` から選びます。Rust の `regex` crate と JavaScript では `Perl` を使います。
+- 大文字と小文字、全角と半角などは区別します。区別しない場合は、照合する文字列を先に正規化してください。
+
+コマンドラインで試すには、次のように実行します。
+
+```sh
+cargo run --release --example search -- migemo-compact-dict kensaku < README.md
+```
+
+## JavaScript で使う
+
+`mise run wasm` で `pkg/` に WASM とグルーコードを出力します。
+
+```js
+import init, { Dictionary, RegexSyntax } from "./pkg/migemo_query_wasm.js";
+
+await init();
+const response = await fetch("migemo-compact-dict");
+const dictionary = new Dictionary(new Uint8Array(await response.arrayBuffer()));
+
+const query = dictionary.query("kensaku");
+
+// 直接照合
+query.isMatch("全文検索"); // true
+query.findAll("全文検索"); // Uint32Array [2, 4]
+
+// 正規表現
+new RegExp(query.toRegex(), "u").test("全文検索"); // true。u か v フラグが必要
+query.toRegex(RegexSyntax.Vim); // Vim に渡す文字列
+```
+
+`findAll` は、JavaScript の文字列での開始位置と終了位置を交互に並べて返します。文字列を渡すたびに変換が必要なので、短い行を何度も渡すより、まとめて渡すほうが速くなります。
+
+## 謝辞
+
+辞書の形式は oguna 氏の [migemo-compact-dict](https://github.com/oguna/migemo-compact-dict) に準拠しています。動作の比較には、同氏の [rustmigemo](https://github.com/oguna/rustmigemo) を使いました。
+
+## ライセンス
+
+[MIT License](LICENSE) です。辞書は含みません。辞書を同梱して配布する場合は、辞書のライセンスに従ってください。

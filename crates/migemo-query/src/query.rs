@@ -1,0 +1,105 @@
+use std::ops::Range;
+use std::str::Chars;
+
+use crate::regex_syntax::RegexSyntax;
+use crate::trie::Trie;
+
+/// 展開済みの検索語
+///
+/// 大文字と小文字、全角と半角などの違いは吸収しない。区別しない場合は、照合する文字列を先に正規化する。
+#[derive(Debug, Clone)]
+pub struct Query {
+    /// 入力を区切った語ごとの候補。この順に続く箇所と一致する
+    pub(crate) tokens: Vec<Trie>,
+}
+
+impl Query {
+    /// 最初に一致する箇所のうち、最短のものをバイト位置で返す
+    pub fn find(&self, text: &str) -> Option<Range<usize>> {
+        self.find_from(text, 0)
+    }
+
+    /// 重ならない一致箇所を先頭から順に返す
+    pub fn find_iter<'q, 't>(&'q self, text: &'t str) -> FindIter<'q, 't> {
+        FindIter {
+            query: self,
+            text,
+            position: 0,
+        }
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
+    /// charsの先頭から一致すれば、最短の一致の直後まで進めたイテレータを返す
+    ///
+    /// ropeやバイト列に正規化した索引など、`&str`として連続していないデータの照合に使う。
+    pub fn match_prefix<I: Iterator<Item = char> + Clone>(&self, chars: I) -> Option<I> {
+        let (last, leading) = self.tokens.split_last()?;
+        if leading.is_empty() {
+            return last.matches(chars).next().map(|(_, rest)| rest);
+        }
+        // 前の語の一致が長いほうだけ次の語へ続くことがあるので、終わりうる位置をすべて残す
+        let mut positions = vec![(0, chars)];
+        for token in leading {
+            let mut next: Vec<(usize, I)> = positions
+                .into_iter()
+                .flat_map(|(start, chars)| token.matches(chars).map(move |(len, rest)| (start + len, rest)))
+                .collect();
+            next.sort_by_key(|&(position, _)| position);
+            next.dedup_by_key(|&mut (position, _)| position);
+            positions = next;
+        }
+        positions
+            .into_iter()
+            .filter_map(|(start, chars)| last.matches(chars).next().map(|(len, rest)| (start + len, rest)))
+            .min_by_key(|&(position, _)| position)
+            .map(|(_, rest)| rest)
+    }
+
+    /// 同じ箇所に一致する正規表現を返す
+    ///
+    /// 検索語が複数の語からなる場合、一致の終わりは[`find`](Self::find)より後ろになることがある。
+    pub fn to_regex(&self, syntax: RegexSyntax) -> String {
+        if self.tokens.is_empty() {
+            return syntax.never_matches().to_string();
+        }
+        let mut pattern = String::new();
+        for token in &self.tokens {
+            syntax.write(token, &mut pattern);
+        }
+        pattern
+    }
+
+    fn find_from(&self, text: &str, from: usize) -> Option<Range<usize>> {
+        let first = self.tokens.first()?;
+        let mut chars = text[from..].chars();
+        loop {
+            let start: Chars = chars.clone();
+            if first.may_start_with(chars.next()?)
+                && let Some(rest) = self.match_prefix(start.clone())
+            {
+                return Some(text.len() - start.as_str().len()..text.len() - rest.as_str().len());
+            }
+        }
+    }
+}
+
+/// [`Query::find_iter`]が返すイテレータ
+#[derive(Debug, Clone)]
+pub struct FindIter<'q, 't> {
+    query: &'q Query,
+    text: &'t str,
+    position: usize,
+}
+
+impl Iterator for FindIter<'_, '_> {
+    type Item = Range<usize>;
+
+    fn next(&mut self) -> Option<Range<usize>> {
+        let found = self.query.find_from(self.text, self.position)?;
+        self.position = found.end;
+        Some(found)
+    }
+}

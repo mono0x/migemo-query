@@ -1,0 +1,247 @@
+use std::error::Error;
+use std::fmt;
+use std::ops::Range;
+
+use crate::query::Query;
+use crate::trie::Trie;
+use crate::{kana, romaji, tokenize::tokenize};
+
+/// 読みから単語を求める辞書
+///
+/// ファイルでは圧縮されているトライと単語を、読み込み時に配列へ展開して持つ。
+/// ノードの番号は根を1とし、浅い順、同じ深さでは左から順に付く。
+#[derive(Debug)]
+pub struct Dictionary {
+    /// ノードに対応する読みの文字
+    labels: Vec<u16>,
+    /// ノードxの子は`first_child[x]..first_child[x + 1]`
+    first_child: Vec<u32>,
+    /// ノードxの単語は`first_word[x]..first_word[x + 1]`
+    first_word: Vec<u32>,
+    /// 単語iは`words[word_starts[i]..word_starts[i + 1]]`
+    word_starts: Vec<u32>,
+    words: Vec<char>,
+}
+
+/// 辞書の形式が正しくない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidDictionary;
+
+impl fmt::Display for InvalidDictionary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid Migemo dictionary")
+    }
+}
+
+impl Error for InvalidDictionary {}
+
+impl Dictionary {
+    /// `migemo-compact-dict`形式の辞書を読み込む
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, InvalidDictionary> {
+        let mut reader = Reader(bytes);
+        let labels = reader.array(|[byte]| decode_label(byte))?;
+        let first_child = first_children(&reader.bits()?, labels.len())?;
+        let word_labels = reader.array(u16::from_be_bytes)?;
+        let word_parents = parents(&first_children(&reader.bits()?, word_labels.len())?);
+        let first_word = count_ones_before_nodes(&reader.bits()?, labels.len(), 0)?;
+        let word_nodes = reader.array(u32::from_be_bytes)?;
+        if !reader.0.is_empty() || first_word.last() != Some(&(word_nodes.len() as u32)) {
+            return Err(InvalidDictionary);
+        }
+
+        let mut word_starts = Vec::with_capacity(word_nodes.len() + 1);
+        let mut words = Vec::new();
+        let mut utf16 = Vec::new();
+        word_starts.push(0);
+        for node in word_nodes {
+            let mut node = node as usize;
+            if node == 0 || node >= word_labels.len() {
+                return Err(InvalidDictionary);
+            }
+            utf16.clear();
+            while node > 1 {
+                utf16.push(word_labels[node]);
+                node = word_parents[node] as usize;
+            }
+            for c in char::decode_utf16(utf16.iter().rev().copied()) {
+                words.push(c.map_err(|_| InvalidDictionary)?);
+            }
+            word_starts.push(u32::try_from(words.len()).map_err(|_| InvalidDictionary)?);
+        }
+        Ok(Self {
+            labels,
+            first_child,
+            first_word,
+            word_starts,
+            words,
+        })
+    }
+
+    /// 検索語を展開する。空の検索語はどの文字列にも一致しない
+    pub fn query(&self, input: &str) -> Query {
+        let mut tokens = tokenize(input).peekable();
+        Query {
+            tokens: std::iter::from_fn(|| {
+                let token = tokens.next()?;
+                // 最後の語は最短の一致だけでよいが、途中の語は長い候補のほうだけ次へ続くことがある
+                Some(self.expand(token, tokens.peek().is_none()))
+            })
+            .collect(),
+        }
+    }
+
+    fn expand(&self, token: &str, shortest_only: bool) -> Trie {
+        let mut trie = Trie::new(shortest_only);
+        let mut insert_text = |text: &str| trie.insert(&text.chars().collect::<Vec<_>>());
+        insert_text(token);
+        insert_text(&kana::to_fullwidth_ascii(token));
+        insert_text(&kana::to_halfwidth(token));
+
+        let lower = token.to_lowercase();
+        let readings = romaji::to_hiragana(&lower);
+        for reading in &readings {
+            let katakana = kana::to_katakana(reading);
+            insert_text(reading);
+            insert_text(&katakana);
+            insert_text(&kana::to_halfwidth(&katakana));
+        }
+        for key in readings.iter().chain((!readings.contains(&lower)).then_some(&lower)) {
+            for word in self.words_with_prefix(key) {
+                trie.insert(word);
+            }
+        }
+        trie
+    }
+
+    /// 読みがkeyで始まる単語を、読みの短い順に列挙する
+    fn words_with_prefix(&self, key: &str) -> impl Iterator<Item = &[char]> {
+        let node = self.find_node(key).filter(|_| !key.is_empty());
+        let level = node.map(|node| node..node + 1);
+        std::iter::successors(level, |level| {
+            // 同じ深さの子孫は番号が連続するので、範囲のまま次の深さへ進める
+            Some(self.first_child[level.start] as usize..self.first_child[level.end] as usize)
+        })
+        .take_while(|level| !level.is_empty())
+        .flat_map(|level| self.first_word[level.start] as usize..self.first_word[level.end] as usize)
+        .map(|word| &self.words[self.word_range(word)])
+    }
+
+    fn word_range(&self, word: usize) -> Range<usize> {
+        self.word_starts[word] as usize..self.word_starts[word + 1] as usize
+    }
+
+    fn find_node(&self, key: &str) -> Option<usize> {
+        key.encode_utf16().try_fold(1, |node, unit| {
+            let children = self.first_child[node] as usize..self.first_child[node + 1] as usize;
+            let start = children.start;
+            self.labels[children]
+                .iter()
+                .position(|&label| label == unit)
+                .map(|i| start + i)
+        })
+    }
+}
+
+/// 1バイトで表した読みの文字を戻す
+fn decode_label(byte: u8) -> u16 {
+    match byte {
+        0x20..=0x7E => byte.into(),
+        0xA1..=0xF6 => 0x3040 + u16::from(byte - 0xA0),
+        0xF7 => 'ー' as u16,
+        _ => 0,
+    }
+}
+
+/// 木の形を表すビット列から、各ノードの最初の子の番号を求める
+///
+/// ビット列には、番号順に各ノードの子の数だけ1が並び、ノードの区切りに0が入る。
+/// 先頭には、根を唯一の子とする番号0のノードがある。
+fn first_children(bits: &Bits, node_count: usize) -> Result<Vec<u32>, InvalidDictionary> {
+    let first_child = count_ones_before_nodes(bits, node_count, 1)?;
+    let is_valid = node_count >= 2
+        && first_child[1] == 2
+        && first_child[node_count] as usize == node_count
+        // 子の番号が親より大きければ、親をたどる処理も子孫を列挙する処理も必ず終わる
+        && (0..node_count).all(|node| first_child[node] as usize > node);
+    is_valid.then_some(first_child).ok_or(InvalidDictionary)
+}
+
+/// 0で区切ったノードごとに、それより前にある1の数をfirstに足して求める。最後の要素は全体の数になる
+fn count_ones_before_nodes(bits: &Bits, node_count: usize, first: u32) -> Result<Vec<u32>, InvalidDictionary> {
+    let mut counts = Vec::with_capacity(node_count + 1);
+    let mut count = first;
+    counts.push(count);
+    for bit in bits.iter() {
+        if bit {
+            count += 1;
+        } else {
+            counts.push(count);
+        }
+    }
+    if counts.len() > node_count + 1 {
+        return Err(InvalidDictionary);
+    }
+    counts.resize(node_count + 1, count);
+    Ok(counts)
+}
+
+fn parents(first_child: &[u32]) -> Vec<u32> {
+    let mut parents = vec![0];
+    for (node, range) in first_child.windows(2).enumerate() {
+        parents.extend((range[0]..range[1]).map(|_| node as u32));
+    }
+    parents
+}
+
+/// 下位のビットから順に並ぶビット列
+struct Bits {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl Bits {
+    fn iter(&self) -> impl Iterator<Item = bool> {
+        self.words
+            .iter()
+            .flat_map(|&word| (0..64).map(move |i| word >> i & 1 == 1))
+            .take(self.len)
+    }
+}
+
+/// ビッグエンディアンの値を先頭から順に読む
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    /// 要素数に続けて並ぶ値を読む
+    fn array<const N: usize, T>(&mut self, decode: impl Fn([u8; N]) -> T) -> Result<Vec<T>, InvalidDictionary> {
+        let len = self.len()?;
+        self.values(len, decode)
+    }
+
+    fn bits(&mut self) -> Result<Bits, InvalidDictionary> {
+        let len = self.len()?;
+        let words = self.values(len.div_ceil(64), u64::from_be_bytes)?;
+        Ok(Bits { words, len })
+    }
+
+    fn len(&mut self) -> Result<usize, InvalidDictionary> {
+        let (bytes, rest) = self.0.split_first_chunk().ok_or(InvalidDictionary)?;
+        self.0 = rest;
+        Ok(u32::from_be_bytes(*bytes) as usize)
+    }
+
+    fn values<const N: usize, T>(
+        &mut self,
+        len: usize,
+        decode: impl Fn([u8; N]) -> T,
+    ) -> Result<Vec<T>, InvalidDictionary> {
+        let size = len.checked_mul(N).ok_or(InvalidDictionary)?;
+        let (bytes, rest) = self.0.split_at_checked(size).ok_or(InvalidDictionary)?;
+        self.0 = rest;
+        let (chunks, _) = bytes.as_chunks::<N>();
+        Ok(chunks.iter().map(|&chunk| decode(chunk)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests;
