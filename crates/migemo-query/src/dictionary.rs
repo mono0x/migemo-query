@@ -146,7 +146,7 @@ impl Dictionary {
 
     fn expand(&self, token: &str, shortest_only: bool) -> Trie {
         let mut trie = Trie::new(shortest_only);
-        let mut insert_text = |text: &str| trie.insert(&(self.normalize)(text).chars().collect::<Vec<_>>());
+        let mut insert_text = |text: &str| trie.insert((self.normalize)(text).chars());
         insert_text(token);
         insert_text(&kana::to_fullwidth_ascii(token));
         insert_text(&kana::to_halfwidth(token));
@@ -161,7 +161,7 @@ impl Dictionary {
         }
         for key in readings.iter().chain((!readings.contains(&lower)).then_some(&lower)) {
             for word in self.words_with_prefix(key) {
-                trie.insert(word);
+                trie.insert(word.iter().copied());
             }
         }
         trie

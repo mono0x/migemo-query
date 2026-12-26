@@ -17,22 +17,24 @@ pub struct Trie {
 
 impl Trie {
     pub fn new(shortest_only: bool) -> Self {
+        const INITIAL_EDGES: usize = 28; let mut ends = Vec::with_capacity(INITIAL_EDGES + 1);
+        ends.push(false);
         Self {
-            children: HashMap::default(),
-            ends: vec![false],
+            children: HashMap::with_capacity_and_hasher(INITIAL_EDGES, Default::default()),
+            ends,
             first_chars: vec![0; 1024],
             shortest_only,
         }
     }
 
-    pub fn insert(&mut self, word: &[char]) {
-        let Some(&first) = word.first() else {
+    pub fn insert(&mut self, mut word: impl Iterator<Item = char>) {
+        let Some(first) = word.next() else {
             return;
         };
         let (index, bit) = first_char_bit(first);
         self.first_chars[index] |= bit;
         let mut node = 0;
-        for &c in word {
+        for c in std::iter::once(first).chain(word) {
             let added = self.ends.len() as u32;
             node = match self.children.entry(child_key(node, c)) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -59,12 +61,13 @@ impl Trie {
 
     /// 親ノードと文字の組と、子ノードの番号を、親ノード、文字の順に並べて返す
     pub fn sorted_edges(&self) -> Vec<(EdgeKey, u32)> {
-        let mut edges: Vec<_> = self
-            .children
-            .iter()
-            .map(|(&key, &child)| (EdgeKey(key), child))
-            .filter(|(key, _)| !(self.shortest_only && self.is_end(key.parent())))
-            .collect();
+        let mut edges = Vec::with_capacity(self.children.len());
+        edges.extend(
+            self.children
+                .iter()
+                .map(|(&key, &child)| (EdgeKey(key), child))
+                .filter(|(key, _)| !(self.shortest_only && self.is_end(key.parent()))),
+        );
         edges.sort_unstable();
         edges
     }

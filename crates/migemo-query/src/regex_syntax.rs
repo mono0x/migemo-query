@@ -23,6 +23,7 @@ impl RegexSyntax {
     /// trieに登録した単語に一致する正規表現を書き出す
     pub(crate) fn write(self, trie: &Trie, longest: bool, pattern: &mut String) {
         let edges = trie.sorted_edges();
+        pattern.reserve(edges.len() * 3);
         let mut offsets = vec![0; trie.node_count() + 1];
         for (key, _) in &edges {
             offsets[key.parent() as usize + 1] += 1;
