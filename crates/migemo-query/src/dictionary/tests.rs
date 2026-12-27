@@ -226,6 +226,49 @@ fn match_characters_outside_str() {
 }
 
 #[test]
+fn read_legacy_latest_dictionary() {
+    let mut bytes = build(&[("\\", &["円"]), ("ー", &["長音"]), ("こーひー", &["珈琲"])]);
+    let label_count = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+    for label in &mut bytes[4..4 + label_count] {
+        if *label == 0xF7 {
+            *label = b'\\';
+        }
+    }
+    // 比較用に末尾の 0 を除いた辞書でも、長音符の格納方法は変わらない。
+    let trimmed = Dictionary::from_bytes(&bytes).unwrap();
+    assert!(trimmed.query("ko-hi-").is_match("珈琲"));
+
+    let count = bytes.len() - 4 * (1 + 3);
+    bytes[count..count + 4].copy_from_slice(&4u32.to_be_bytes());
+    bytes.extend(0u32.to_be_bytes());
+
+    let dictionary = Dictionary::from_bytes(&bytes).unwrap();
+    assert!(dictionary.query("ko-hi-").is_match("珈琲"));
+    assert!(dictionary.query("\\").is_match("円"));
+    assert!(dictionary.query("ー").is_match("長音"));
+}
+
+#[test]
+fn keep_literal_backslash_after_kana() {
+    let bytes = build(&[("こ\\", &["記号"]), ("こー", &["長音"])]);
+    let dictionary = Dictionary::from_bytes(&bytes).unwrap();
+    assert!(dictionary.query("こ\\").is_match("記号"));
+    assert!(!dictionary.query("こー").is_match("記号"));
+}
+
+#[test]
+fn reject_invalid_word_nodes() {
+    let mut bytes = build(&[("あ", &["亜"])]);
+    let count = bytes.len() - 8;
+    for nodes in [&[][..], &[0], &[2, 2], &[2, 0, 0], &[0, 0]] {
+        bytes.truncate(count);
+        bytes.extend((nodes.len() as u32).to_be_bytes());
+        bytes.extend(nodes.iter().copied().flat_map(u32::to_be_bytes));
+        assert!(Dictionary::from_bytes(&bytes).is_err(), "{nodes:?}");
+    }
+}
+
+#[test]
 fn reject_broken_dictionaries() {
     let bytes = sample();
     for len in 0..bytes.len() {

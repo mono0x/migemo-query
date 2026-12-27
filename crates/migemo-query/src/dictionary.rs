@@ -43,14 +43,23 @@ impl Dictionary {
     /// `migemo-compact-dict`形式の辞書を読み込む
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, InvalidDictionary> {
         let mut reader = Reader(bytes);
-        let labels = reader.array(|[byte]| decode_label(byte))?;
+        let mut labels = reader.array(|[byte]| decode_label(byte))?;
         let first_child = first_children(&reader.bits()?, labels.len())?;
+        restore_long_vowels(&mut labels, &first_child);
         let word_labels = reader.array(u16::from_be_bytes)?;
         let word_parents = parents(&first_children(&reader.bits()?, word_labels.len())?);
         let first_word = count_ones_before_nodes(&reader.bits()?, labels.len(), 0)?;
-        let word_nodes = reader.array(u32::from_be_bytes)?;
-        if !reader.0.is_empty() || first_word.last() != Some(&(word_nodes.len() as u32)) {
+        let mut word_nodes = reader.array(u32::from_be_bytes)?;
+        if !reader.0.is_empty() {
             return Err(InvalidDictionary);
+        }
+        let word_count = first_word[labels.len()] as usize;
+        if word_nodes.len() != word_count {
+            // migemo-compact-dict-latest v0.2 の配列末尾には、対応表から参照されない 0 が1件ある。
+            if word_nodes.get(word_count..) != Some(&[0]) {
+                return Err(InvalidDictionary);
+            }
+            word_nodes.pop();
         }
 
         let mut word_starts = Vec::with_capacity(word_nodes.len() + 1);
@@ -193,6 +202,26 @@ impl Dictionary {
                 .position(|&label| label == unit)
                 .map(|i| start + i)
         })
+    }
+}
+
+/// migemo-compact-dict-latest v0.2 では「ー」と「\」がともに 0x5C なので、根の子に 0x5C が2つある。
+fn restore_long_vowels(labels: &mut [u16], first_child: &[u32]) {
+    const BACKSLASH: u16 = b'\\' as u16;
+    let root_children = &labels[first_child[1] as usize..first_child[2] as usize];
+    if root_children.iter().filter(|&&label| label == BACKSLASH).count() != 2 {
+        return;
+    }
+    // かなに続く場合や、兄弟の文字コード順が崩れる場合だけ「ー」に戻す。
+    for (parent, range) in first_child.windows(2).enumerate() {
+        let start = range[0] as usize;
+        for node in start..range[1] as usize {
+            if labels[node] == BACKSLASH
+                && (labels[parent] >= 'ぁ' as u16 || (node > start && labels[node - 1] > BACKSLASH))
+            {
+                labels[node] = 'ー' as u16;
+            }
+        }
     }
 }
 

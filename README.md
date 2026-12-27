@@ -11,7 +11,12 @@
 
 ## 辞書
 
-[yet-another-migemo-dict](https://github.com/oguna/yet-another-migemo-dict/releases/tag/v0.6) v0.6 の `migemo-compact-dict` で確認しています。[migemo-compact-dict](https://github.com/oguna/migemo-compact-dict) v0.2 は「ー」の格納形式が古く、「ー」を含む読みを検索できません。
+次の辞書は配布ファイルをそのまま読み込めます。
+
+- [yet-another-migemo-dict v0.6](https://github.com/oguna/yet-another-migemo-dict/releases/tag/v0.6)
+- [migemo-compact-dict-latest v0.2](https://github.com/oguna/migemo-compact-dict-latest/releases/tag/v0.2)
+
+`migemo-compact-dict-latest` v0.2 では、読みの「ー」と「\」が同じ値で記録されています。読み込み時に直前の文字やトライの並び順から「ー」を復元するため、`ko-hi-` で「珈琲」を検索できます。
 
 ### 別のプロジェクトで辞書を作る
 
