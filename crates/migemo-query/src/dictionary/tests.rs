@@ -331,3 +331,31 @@ fn regex_with_pruned_branches_and_punctuation() {
         r"(?:[abあアａｱ]|\.|cd|x(?:yz|))"
     );
 }
+
+#[test]
+fn count_ones_across_byte_and_word_boundaries() {
+    for word in [0, u64::MAX, 0x0123_4567_89ab_cdef] {
+        for len in 0usize..=128 {
+            let bits = Bits {
+                words: vec![word; len.div_ceil(64)],
+                len,
+            };
+            let mut expected = vec![1];
+            let mut count = 1;
+            for bit in 0..len {
+                if word >> (bit % 64) & 1 == 0 {
+                    expected.push(count);
+                } else {
+                    count += 1;
+                }
+            }
+            let nodes = expected.len() - 1;
+            assert_eq!(count_ones_before_nodes(&bits, nodes, 1).unwrap(), expected);
+            if nodes > 0 {
+                assert_eq!(count_ones_before_nodes(&bits, nodes - 1, 1), Err(InvalidDictionary));
+            }
+            expected.push(count);
+            assert_eq!(count_ones_before_nodes(&bits, nodes + 1, 1).unwrap(), expected);
+        }
+    }
+}

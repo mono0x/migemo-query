@@ -223,19 +223,24 @@ fn first_children(bits: &Bits, node_count: usize) -> Result<Vec<u32>, InvalidDic
 /// 0で区切ったノードごとに、それより前にある1の数をfirstに足して求める。最後の要素は全体の数になる
 fn count_ones_before_nodes(bits: &Bits, node_count: usize, first: u32) -> Result<Vec<u32>, InvalidDictionary> {
     let mut counts = Vec::with_capacity(node_count + 1);
-    let mut count = first;
-    counts.push(count);
-    for bit in bits.iter() {
-        if bit {
-            count += 1;
-        } else {
-            counts.push(count);
+    counts.push(first);
+    for (index, &word) in bits.words.iter().enumerate() {
+        let start = index * 64;
+        let len = (bits.len - start).min(64);
+        let mut zeros = !word & (u64::MAX >> (64 - len));
+        while zeros != 0 {
+            if counts.len() > node_count {
+                return Err(InvalidDictionary);
+            }
+            // 区切りの位置から、それまでに数えた0の個数を引くと、直前までの1の個数になる
+            let position = start + zeros.trailing_zeros() as usize;
+            let ones = position - (counts.len() - 1);
+            counts.push(first + ones as u32);
+            zeros &= zeros - 1;
         }
     }
-    if counts.len() > node_count + 1 {
-        return Err(InvalidDictionary);
-    }
-    counts.resize(node_count + 1, count);
+    let ones = bits.len - (counts.len() - 1);
+    counts.resize(node_count + 1, first.checked_add(ones as u32).ok_or(InvalidDictionary)?);
     Ok(counts)
 }
 
@@ -251,15 +256,6 @@ fn parents(first_child: &[u32]) -> Vec<u32> {
 struct Bits {
     words: Vec<u64>,
     len: usize,
-}
-
-impl Bits {
-    fn iter(&self) -> impl Iterator<Item = bool> {
-        self.words
-            .iter()
-            .flat_map(|&word| (0..64).map(move |i| word >> i & 1 == 1))
-            .take(self.len)
-    }
 }
 
 /// ビッグエンディアンの値を先頭から順に読む
