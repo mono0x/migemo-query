@@ -40,8 +40,13 @@ name = "migemo-query"
 version = "0.1.0"
 dependencies = [
  "fearless_simd",
+ "migemo-query-builder",
  "regex",
 ]
+
+[[package]]
+name = "migemo-query-builder"
+version = "0.1.0"
 
 [[package]]
 name = "migemo-query-wasm"

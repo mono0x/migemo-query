@@ -1,91 +1,12 @@
-use std::collections::BTreeMap;
-
 use super::*;
 use crate::RegexSyntax;
 
-/// 木の形のビット列とラベルを、辞書と同じ幅優先の順で作る。戻り値の最後は、語ごとのノードの番号
-fn build_trie(words: &[Vec<u16>]) -> (Vec<u16>, Vec<bool>, Vec<usize>) {
-    let mut labels = vec![0, 0];
-    let mut bits = vec![true, false];
-    let mut prefixes = vec![Vec::new()];
-    let mut i = 0;
-    while i < prefixes.len() {
-        let prefix = prefixes[i].clone();
-        let mut next: Vec<u16> = words
-            .iter()
-            .filter(|word| word.starts_with(&prefix))
-            .filter_map(|word| word.get(prefix.len()).copied())
-            .collect();
-        next.sort_unstable();
-        next.dedup();
-        for unit in next {
-            labels.push(unit);
-            bits.push(true);
-            prefixes.push([prefix.as_slice(), &[unit]].concat());
-        }
-        bits.push(false);
-        i += 1;
-    }
-    bits.pop();
-    let nodes = words
-        .iter()
-        .map(|word| prefixes.iter().position(|prefix| prefix == word).unwrap() + 1)
-        .collect();
-    (labels, bits, nodes)
-}
-
-fn put_len(bytes: &mut Vec<u8>, len: usize) {
-    bytes.extend((len as u32).to_be_bytes());
-}
-
-fn put_bits(bytes: &mut Vec<u8>, bits: &[bool]) {
-    put_len(bytes, bits.len());
-    for chunk in bits.chunks(64) {
-        let word = chunk
-            .iter()
-            .enumerate()
-            .fold(0, |word, (i, &bit)| word | u64::from(bit) << i);
-        bytes.extend(word.to_be_bytes());
-    }
-}
-
 fn build(entries: &[(&str, &[&str])]) -> Vec<u8> {
-    let utf16 = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-    let keys: Vec<_> = entries.iter().map(|(key, _)| utf16(key)).collect();
-    let words: Vec<_> = entries
+    let pairs = entries
         .iter()
-        .flat_map(|(_, words)| words.iter().map(|word| utf16(word)))
-        .collect();
-    let (labels, shape, key_nodes) = build_trie(&keys);
-    let (word_labels, word_shape, word_nodes) = build_trie(&words);
-    let mut word_nodes = word_nodes.into_iter();
-    let nodes: BTreeMap<usize, Vec<usize>> = key_nodes
-        .into_iter()
-        .zip(entries)
-        .map(|(node, (_, words))| (node, word_nodes.by_ref().take(words.len()).collect()))
-        .collect();
-
+        .flat_map(|&(reading, words)| words.iter().map(move |word| (reading, word)));
     let mut bytes = Vec::new();
-    put_len(&mut bytes, labels.len());
-    bytes.extend(labels.iter().map(|&label| match label {
-        0x20..=0x7E | 0 => label as u8,
-        0x30FC => 0xF7,
-        _ => (label - 0x3040 + 0xA0) as u8,
-    }));
-    put_bits(&mut bytes, &shape);
-    put_len(&mut bytes, word_labels.len());
-    bytes.extend(word_labels.iter().flat_map(|label| label.to_be_bytes()));
-    put_bits(&mut bytes, &word_shape);
-    let mut mapping_bits = vec![false];
-    for node in 1..labels.len() {
-        mapping_bits.extend(nodes.get(&node).into_iter().flatten().map(|_| true));
-        mapping_bits.push(false);
-    }
-    put_bits(&mut bytes, &mapping_bits[..mapping_bits.len() - 1]);
-    put_len(&mut bytes, words.len());
-    for node in nodes.values().flatten() {
-        put_len(&mut bytes, *node);
-    }
+    migemo_query_builder::write_dictionary(&mut bytes, pairs).unwrap();
     bytes
 }
 
@@ -102,6 +23,7 @@ fn sample() -> Vec<u8> {
         ("し", &["詩"]),
         ("しじん", &["詩人"]),
         ("dos", &["ドス"]),
+        ("あい", &["AI"]),
     ])
 }
 
@@ -133,6 +55,7 @@ fn find_words_and_spellings() {
     );
     assert_eq!(find("ko-hi-", "珈琲とコーヒー"), ["珈琲", "コーヒー"]);
     assert_eq!(find("DOS", "ドス"), ["ドス"]);
+    assert_eq!(find("あい", "AIとai"), ["AI"]);
     assert_eq!(find("sikaru", "𠮟る"), ["𠮟る"]);
 }
 
@@ -357,5 +280,26 @@ fn count_ones_across_byte_and_word_boundaries() {
             expected.push(count);
             assert_eq!(count_ones_before_nodes(&bits, nodes + 1, 1).unwrap(), expected);
         }
+    }
+}
+
+#[test]
+fn shared_words_and_readings_across_bitmap_boundaries() {
+    let mut entries: Vec<_> = (0..130).map(|i| (format!("a{i}"), format!("語{i}"))).collect();
+    entries.push(("b".into(), "語1".into()));
+    entries.push(("a1".into(), "一".into()));
+    let mut bytes = Vec::new();
+    migemo_query_builder::write_dictionary(&mut bytes, entries).unwrap();
+    let dictionary = Dictionary::from_bytes(&bytes).unwrap();
+    let words = |key: &str| {
+        dictionary
+            .words_with_prefix(key)
+            .map(|word| word.iter().collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words("b"), ["語1"]);
+    assert_eq!(&words("a1")[..2], ["語1", "一"]);
+    for i in 10..130 {
+        assert_eq!(words(&format!("a{i}"))[0], format!("語{i}"));
     }
 }

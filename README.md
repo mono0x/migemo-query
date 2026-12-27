@@ -13,6 +13,32 @@
 
 [yet-another-migemo-dict](https://github.com/oguna/yet-another-migemo-dict/releases/tag/v0.6) v0.6 の `migemo-compact-dict` で確認しています。[migemo-compact-dict](https://github.com/oguna/migemo-compact-dict) v0.2 は「ー」の格納形式が古く、「ー」を含む読みを検索できません。
 
+### 別のプロジェクトで辞書を作る
+
+辞書を作るプロジェクトの隣にこのリポジトリを置き、作成側の `Cargo.toml` に次の依存関係を追加します。
+
+```toml
+[dependencies]
+migemo-query-builder = { path = "../migemo-query/crates/migemo-query-builder" }
+```
+
+`write_dictionary` に書き込み先と、読みと単語の組を渡します。読みは順不同で、同じ読みの単語は入力順に保存されます。
+
+```rust
+use std::{fs, io};
+
+fn main() -> io::Result<()> {
+    let entries = [("けんさく", "検索"), ("こーひー", "珈琲"), ("けんさく", "研削")];
+    let mut bytes = Vec::new();
+    migemo_query_builder::write_dictionary(&mut bytes, entries)?;
+    fs::write("migemo-compact-dict", bytes)
+}
+```
+
+読みには英大文字を除く印字可能な ASCII、ひらがな（ぁ〜ゖ）、長音符（ー）が使えます。読みにほかの文字を含めたり、読みや単語に空文字列を渡したりすると、`InvalidInput` エラーになります。
+
+`migemo-query` は検索語を小文字に変換してから辞書を引きます。たとえば、`DOS` で「ドス」を検索するには、読みを `dos` にします。単語には英大文字も使えます。
+
 ## Rust で使う
 
 ```rust

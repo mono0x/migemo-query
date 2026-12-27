@@ -17,4 +17,5 @@ simd = ["dep:fearless_simd"]
 fearless_simd = { version = "1.4", optional = true }
 
 [dev-dependencies]
+migemo-query-builder = { path = "../migemo-query-builder" }
 regex = "1"
