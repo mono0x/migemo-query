@@ -18,7 +18,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -34,7 +34,7 @@ jobs:
       - run: cargo test --locked -p migemo-query --no-default-features
 
   wasm:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -48,7 +48,7 @@ jobs:
   ci-ok:
     if: ${{ always() }}
     needs: [check, wasm]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - if: ${{ needs.check.result != 'success' || needs.wasm.result != 'success' }}
