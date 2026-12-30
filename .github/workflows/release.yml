@@ -1,0 +1,105 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version without the v prefix (e.g. 0.1.0)
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      actions: read # check the CI run of the release commit
+      contents: read
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare release
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$VERSION" =~ ^${number}[.]${number}[.]$number$ ]]; then
+            echo 'Expected a stable version such as 0.1.0' >&2
+            exit 1
+          fi
+          tag="v$VERSION"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "$tag already exists" >&2
+            exit 1
+          fi
+          current=$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$current"
+          if ! printf '%s\n' "$current" "$VERSION" | sort -V -u -C; then
+            echo "Version must be greater than $current" >&2
+            exit 1
+          fi
+          if test "$(git rev-parse HEAD)" != "$GITHUB_SHA"; then
+            echo 'main has advanced; start a new release workflow' >&2
+            exit 1
+          fi
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          if test "$conclusion" != success; then
+            echo 'The latest push CI run for this commit must succeed first' >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  push:
+    name: push
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Create release App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Push release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          version=${RELEASE_TAG#v}
+          sed -i '/^\[workspace\.package\]$/,/^\[/s/^version = .*/version = "'"$version"'"/' Cargo.toml
+          sed -i '/^name = "migemo-query\(-builder\|-wasm\)\?"$/ { n; s/^version = .*/version = "'"$version"'"/; }' Cargo.lock
+          test "$(git diff --numstat)" = "$(printf '3\t3\tCargo.lock\n1\t1\tCargo.toml')"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit --all --message "Bump version to $version"
+          git tag "$RELEASE_TAG"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --atomic origin HEAD:refs/heads/main "refs/tags/$RELEASE_TAG"
