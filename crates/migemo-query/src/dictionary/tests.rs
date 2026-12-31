@@ -77,6 +77,17 @@ fn find_consecutive_tokens() {
 }
 
 #[test]
+fn select_by_total_length_across_token_boundaries() {
+    let dictionary = Dictionary::from_bytes(&build(&[("あ", &["甲", "甲乙"]), ("い", &["乙丙丁", "丙"])])).unwrap();
+    for (input, text) in [("a i", "甲乙丙丁"), ("x a i", "x甲乙丙丁")] {
+        let shortest = dictionary.query(input).find(text).unwrap();
+        let longest = dictionary.query_longest(input).find(text).unwrap();
+        assert_eq!(&text[shortest], text.strip_suffix('丁').unwrap());
+        assert_eq!(&text[longest], text);
+    }
+}
+
+#[test]
 fn empty_input_matches_nothing() {
     assert!(find("", "検索").is_empty());
     assert!(find(" ", "検索").is_empty());

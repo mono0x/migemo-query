@@ -56,12 +56,14 @@ impl Query {
     /// ropeやバイト列に正規化した索引など、`&str`として連続していないデータの照合に使う。
     pub fn match_prefix<I: Iterator<Item = char> + Clone>(&self, chars: I) -> Option<I> {
         let (last, leading) = self.tokens.split_last()?;
-        if leading.is_empty() {
-            return self.select(last.matches(chars)).map(|(_, rest)| rest);
-        }
+        let (first, middle) = match leading {
+            [] => return self.select(last.matches(chars)).map(|(_, rest)| rest),
+            [first] => return self.match_last(last, first.matches(chars)),
+            [first, middle @ ..] => (first, middle),
+        };
         // 前の語の一致が長いほうだけ次の語へ続くことがあるので、終わりうる位置をすべて残す
-        let mut positions = vec![(0, chars)];
-        for token in leading {
+        let mut positions: Vec<_> = first.matches(chars).collect();
+        for token in middle {
             let mut next: Vec<(usize, I)> = positions
                 .into_iter()
                 .flat_map(|(start, chars)| token.matches(chars).map(move |(len, rest)| (start + len, rest)))
@@ -70,12 +72,22 @@ impl Query {
             next.dedup_by_key(|&mut (position, _)| position);
             positions = next;
         }
-        let mut ends: Vec<(usize, I)> = positions
-            .into_iter()
-            .filter_map(|(start, chars)| self.select(last.matches(chars)).map(|(len, rest)| (start + len, rest)))
-            .collect();
-        ends.sort_by_key(|&(position, _)| position);
-        self.select(ends.into_iter()).map(|(_, rest)| rest)
+        self.match_last(last, positions.into_iter())
+    }
+
+    fn match_last<I: Iterator<Item = char> + Clone>(
+        &self,
+        last: &Trie,
+        starts: impl Iterator<Item = (usize, I)>,
+    ) -> Option<I> {
+        let ends =
+            starts.filter_map(|(start, chars)| self.select(last.matches(chars)).map(|(len, rest)| (start + len, rest)));
+        if self.longest {
+            ends.max_by_key(|&(end, _)| end)
+        } else {
+            ends.min_by_key(|&(end, _)| end)
+        }
+        .map(|(_, rest)| rest)
     }
 
     /// 短い順に並んだ一致から、返すものを選ぶ
