@@ -124,6 +124,19 @@ fn regex_matches_the_same_text() {
 }
 
 #[test]
+fn regex_matches_ascii_punctuation_literally() {
+    let dictionary = Dictionary::from_bytes(&sample()).unwrap();
+    let text: String = ('!'..='~').filter(char::is_ascii_punctuation).collect();
+    for (start, c) in text.char_indices() {
+        let query = dictionary.query(&c.to_string());
+        let regex = regex::Regex::new(&query.to_regex(RegexSyntax::Perl)).unwrap();
+        let expected = std::iter::once(start..start + 1);
+        assert!(query.find_iter(&text).eq(expected.clone()), "{c}");
+        assert!(regex.find_iter(&text).map(|m| m.range()).eq(expected), "{c}");
+    }
+}
+
+#[test]
 fn regex_shares_common_prefixes() {
     let dictionary = Dictionary::from_bytes(&sample()).unwrap();
     assert_eq!(

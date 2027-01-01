@@ -198,6 +198,28 @@ mod tests {
     }
 
     #[test]
+    fn scan_matches_scalar_when_prefixes_share_groups() {
+        let words: Vec<_> = (0..32).map(|i| format!("{i:02}")).collect();
+        for count in 9..=words.len() {
+            let mut trie = Trie::new(true);
+            for word in &words[..count] {
+                trie.insert(word.chars());
+            }
+            let query = Query::new(vec![trie], false);
+            for (start, word) in words[..count].iter().enumerate() {
+                let text = format!("{}{word}{}", "x".repeat(start), "x".repeat(32));
+                assert_eq!(
+                    query.find(&text),
+                    query.find_by_char(&text, 0),
+                    "count={count}, word={word}"
+                );
+            }
+            #[cfg(target_arch = "aarch64")]
+            assert!(query.prefilter.get().unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn scan_many_words_with_a_common_first_character() {
         let mut trie = Trie::new(true);
         for c in 'ぁ'..='ん' {
